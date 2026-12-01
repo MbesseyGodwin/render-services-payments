@@ -64,12 +64,14 @@ export const managedServicePackages: readonly ManagedServicePackage[] = [
   },
   ...(
     [
-      { tier: 1, amountUsd: 235 },
-      { tier: 2, amountUsd: 240 },
-      { tier: 3, amountUsd: 245 },
+      { tier: '1', slug: '1', amountUsd: 235 },
+      { tier: '1A', slug: '1a', amountUsd: 230 },
+      { tier: '1B', slug: '1b', amountUsd: 235 },
+      { tier: '2', slug: '2', amountUsd: 240 },
+      { tier: '3', slug: '3', amountUsd: 245 },
     ] as const
-  ).map(({ tier, amountUsd }): ManagedServicePackage => ({
-    id: `frontend-tier-${tier}`,
+  ).map(({ tier, slug, amountUsd }): ManagedServicePackage => ({
+    id: `frontend-tier-${slug}`,
     name: `Render Frontend Server (Pro Plus, 8GB/4CPU) Tier ${tier}`,
     checkoutName: `Render Frontend Server (Pro Plus, 8GB/4CPU) Tier ${tier}`,
     description: `Managed hosting for customer-facing websites and web applications (Tier ${tier}).`,
