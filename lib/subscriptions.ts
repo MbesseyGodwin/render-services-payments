@@ -69,6 +69,9 @@ export const managedServicePackages: readonly ManagedServicePackage[] = [
       { tier: '1B', slug: '1b', amountUsd: 235 },
       { tier: '2', slug: '2', amountUsd: 240 },
       { tier: '3', slug: '3', amountUsd: 245 },
+      { tier: '4A', slug: '4a', amountUsd: 245 },
+      { tier: '4B', slug: '4b', amountUsd: 250 },
+      { tier: '4C', slug: '4c', amountUsd: 255 },
     ] as const
   ).map(({ tier, slug, amountUsd }): ManagedServicePackage => ({
     id: `frontend-tier-${slug}`,
