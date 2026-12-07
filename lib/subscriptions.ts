@@ -8,6 +8,7 @@ export interface ManagedServicePackage {
   amountUsd: number
   termMonths: number
   termLabel: string
+  fixedTerm?: boolean
   billingUnit?: BillingUnit
   monthlyUsd?: number | null
   dailyUsd?: number | null
@@ -85,6 +86,18 @@ export const managedServicePackages: readonly ManagedServicePackage[] = [
     category: 'Compute',
     highlights: [`Pro Plus · 8 GB RAM · 4 CPU · Tier ${tier}`, 'Managed subscription administration'],
   })),
+  {
+    id: 'frontend-mini',
+    name: 'Render Frontend Server (Pro Plus, 8GB/4CPU) Mini',
+    checkoutName: 'Render Frontend Server (Pro Plus, 8GB/4CPU) Mini',
+    description: 'Managed hosting for customer-facing websites and web applications (Mini).',
+    amountUsd: 165,
+    monthlyUsd: 165,
+    termMonths: 1,
+    termLabel: '1 month',
+    category: 'Compute',
+    highlights: ['Pro Plus · 8 GB RAM · 4 CPU · Mini', 'Managed subscription administration'],
+  },
   {
     id: 'postgresql',
     name: 'PostgreSQL Primary',
@@ -175,6 +188,24 @@ export const managedServicePackages: readonly ManagedServicePackage[] = [
     category: 'Data and delivery',
     highlights: ['File and document storage', 'Versioned copies for recovery'],
   },
+  ...[
+    { bucket: 1, period: 'Oct 1, 2026 - Mar 31, 2027' },
+    { bucket: 2, period: 'Apr 1, 2027 - Sep 30, 2027' },
+  ].map(({ bucket, period }): ManagedServicePackage => ({
+    id: `aws-s3-storage-h${bucket}`,
+    name: `AWS S3 Storage - Bucket ${bucket}`,
+    checkoutName: `AWS S3 Storage - Bucket ${bucket}`,
+    description: `Six months of cloud object storage and versioning, covering ${period}.`,
+    amountUsd: 240,
+    monthlyUsd: 40,
+    termMonths: 6,
+    termLabel: '6 months',
+    fixedTerm: true,
+    checkoutBillingPeriod: `${period} (6 months)`,
+    checkoutEmail: 'OCallistus@ccfng.org',
+    category: 'Data and delivery',
+    highlights: ['File and document storage', 'Versioned copies for recovery'],
+  })),
   {
     id: 'aws-ses',
     name: 'AWS SES Email Service',
@@ -557,7 +588,7 @@ export function getMaxBillingUnits(service: ManagedServicePackage): number {
 }
 
 export function isMonthlyAdjustable(service: ManagedServicePackage): boolean {
-  return !service.inquiryOnly && service.termMonths > 0
+  return !service.inquiryOnly && !service.fixedTerm && service.termMonths > 0
 }
 
 export function getUnitUsd(service: ManagedServicePackage): number | null {
@@ -590,6 +621,7 @@ export function getMonthlyUsd(service: ManagedServicePackage): number | null {
 }
 
 export function clampBillingMonths(service: ManagedServicePackage, units?: number): number {
+  if (service.fixedTerm) return service.termMonths
   if (!isMonthlyAdjustable(service)) return 0
   if (typeof units !== 'number' || !Number.isFinite(units)) return service.termMonths
   const unit = getBillingUnit(service)
@@ -732,7 +764,7 @@ export function parseScrambledInvoiceToken(account: string, token: string): Deco
     if (parsedUnits < minUnits || parsedUnits > maxUnits) {
       return null
     }
-  } else if (parsedUnits !== 0) {
+  } else if (parsedUnits !== clampBillingMonths(service)) {
     return null
   }
 

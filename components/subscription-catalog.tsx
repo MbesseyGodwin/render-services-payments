@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PaymentSnapshot } from '@/lib/payment-snapshot'
 import {
   MIN_BILLING_DAYS,
   MIN_BILLING_MONTHS,
@@ -18,6 +19,15 @@ import {
 } from '@/lib/subscriptions'
 
 type FxState = { rate: number; source?: string } | null
+const sortableColumns = [
+  ['area', 'Area'],
+  ['service', 'Service'],
+  ['rate', 'Rate (USD)'],
+  ['term', 'Term'],
+  ['amount', 'Amount due (USD)'],
+  ['status', 'Payment status'],
+] as const
+type SortKey = typeof sortableColumns[number][0]
 
 interface ShareLinkState {
   service: ManagedServicePackage
@@ -34,6 +44,22 @@ function formatUsd(amount: number) {
 function formatNgn(amount: number) {
   return new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 2 }).format(amount)
 }
+
+function formatGross(totals: Record<string, number>) {
+  return Object.entries(totals).sort(([a], [b]) => a.localeCompare(b)).map(([currency, minor]) => {
+    const formatter = new Intl.NumberFormat('en-NG', { style: 'currency', currency, currencyDisplay: 'code' })
+    return formatter.format(minor / 100)
+  }).join(' · ') || '—'
+}
+
+function grossUsdEquivalent(totals: Record<string, number>, usdToNgn?: number) {
+  const currencies = Object.keys(totals)
+  if (currencies.some((currency) => currency !== 'NGN' && currency !== 'USD')) return null
+  if (totals.NGN && !usdToNgn) return null
+  return ((totals.USD ?? 0) + (usdToNgn ? (totals.NGN ?? 0) / usdToNgn : 0)) / 100
+}
+
+const monthFormatter = new Intl.DateTimeFormat('en-NG', { month: 'short', year: 'numeric', timeZone: 'UTC' })
 
 function ShareIcon() {
   return (
@@ -61,6 +87,10 @@ export default function SubscriptionCatalog() {
   const [email, setEmail] = useState('')
   const [search, setSearch] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('All')
+  const [statusFilter, setStatusFilter] = useState('all')
+  const [minAmount, setMinAmount] = useState('')
+  const [maxAmount, setMaxAmount] = useState('')
+  const [sort, setSort] = useState<{ key: SortKey; direction: 'ascending' | 'descending' } | null>(null)
   const [monthsByService, setMonthsByService] = useState<Record<string, number>>(() =>
     Object.fromEntries(managedServicePackages.map((item) => [item.id, item.termMonths]))
   )
@@ -68,6 +98,9 @@ export default function SubscriptionCatalog() {
   const [shareState, setShareState] = useState<ShareLinkState | null>(null)
   const [copiedUrl, setCopiedUrl] = useState(false)
   const [fx, setFx] = useState<FxState>(null)
+  const [payments, setPayments] = useState<PaymentSnapshot | null>(null)
+  const [refreshingPayments, setRefreshingPayments] = useState(false)
+  const [paymentError, setPaymentError] = useState('')
   const [accepted, setAccepted] = useState(false)
   const [loadingId, setLoadingId] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ type: 'error' | 'info'; message: string } | null>(null)
@@ -77,6 +110,7 @@ export default function SubscriptionCatalog() {
   const noticeDialogRef = useRef<HTMLDialogElement>(null)
   const detailsDialogRef = useRef<HTMLDialogElement>(null)
   const shareDialogRef = useRef<HTMLDialogElement>(null)
+  const paymentStatsRef = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
     const dialog = noticeDialogRef.current
@@ -95,6 +129,24 @@ export default function SubscriptionCatalog() {
 
   function getSelectedMonths(service: ManagedServicePackage): number {
     return clampBillingMonths(service, monthsByService[service.id])
+  }
+
+  async function refreshPayments() {
+    setRefreshingPayments(true)
+    setPaymentError('')
+    try {
+      const response = await fetch('/api/paystack/subscriptions/status', { method: 'POST' })
+      if (!response.ok) throw new Error()
+      setPayments(await response.json() as PaymentSnapshot)
+    } catch {
+      setPaymentError('Payment refresh failed. Try again.')
+    } finally {
+      setRefreshingPayments(false)
+    }
+  }
+
+  function isPaymentCompleted(service: ManagedServicePackage, amountUsd: number) {
+    return payments?.paidAmounts[service.id]?.includes(Math.round(amountUsd * 100)) ?? false
   }
 
   function updateServiceMonths(service: ManagedServicePackage, delta: number) {
@@ -179,14 +231,69 @@ export default function SubscriptionCatalog() {
   }, [])
 
   const categories = useMemo(() => ['All', ...new Set(managedServicePackages.map((item) => item.category))], [])
-  const visiblePackages = useMemo(() => {
-    const query = search.trim().toLowerCase()
-    return managedServicePackages.filter((item) => {
-      const matchesCategory = categoryFilter === 'All' || item.category === categoryFilter
-      const searchableText = `${item.name} ${item.description} ${item.category} ${item.highlights.join(' ')}`.toLowerCase()
-      return matchesCategory && (!query || searchableText.includes(query))
+  const query = search.trim().toLowerCase()
+  const invalidRange = minAmount !== '' && maxAmount !== '' && Number(minAmount) > Number(maxAmount)
+  const visiblePackages = managedServicePackages.map((service) => {
+    const units = getSelectedMonths(service)
+    const unit = getBillingUnit(service)
+    const amountUsd = calculatePackageAmountUsd(service, units)
+    const completed = amountUsd > 0 && isPaymentCompleted(service, amountUsd)
+    const status = amountUsd <= 0 ? 'No checkout' : !payments ? 'Not checked' :
+      completed ? (payments.mode === 'test' ? 'Test completed' : 'Completed') : 'No match'
+    const values = {
+      area: service.category,
+      service: service.name,
+      rate: getUnitUsd(service),
+      term: units * (unit === 'year' ? 365 : unit === 'month' ? 30 : 1),
+      amount: amountUsd,
+      status,
+    }
+    return { service, units, unit, amountUsd, completed, status, values }
+  }).filter(({ service, amountUsd, status }) => {
+    const searchableText = `${service.name} ${service.id} ${service.checkoutName} ${service.description} ${service.category} ${service.highlights.join(' ')}`.toLowerCase()
+    return !invalidRange &&
+      (categoryFilter === 'All' || service.category === categoryFilter) &&
+      (statusFilter === 'all' || status === statusFilter) &&
+      (minAmount === '' || amountUsd >= Number(minAmount)) &&
+      (maxAmount === '' || amountUsd <= Number(maxAmount)) &&
+      searchableText.includes(query)
+  })
+  if (sort) {
+    visiblePackages.sort((a, b) => {
+      const left = a.values[sort.key]
+      const right = b.values[sort.key]
+      if (left === null || right === null) return Number(left === null) - Number(right === null)
+      const order = typeof left === 'number' && typeof right === 'number'
+        ? left - right
+        : String(left).localeCompare(String(right), undefined, { numeric: true })
+      return sort.direction === 'ascending' ? order : -order
     })
-  }, [categoryFilter, search])
+  }
+  const visibleTotal = visiblePackages.reduce((sum, row) => sum + row.amountUsd, 0)
+  const visibleCompleted = visiblePackages.filter((row) => row.completed).length
+  const paymentStats = categories.map((area) => {
+    const services = managedServicePackages.filter((service) => area === 'All' || service.category === area)
+    const billable = services.filter((service) => calculatePackageAmountUsd(service, getSelectedMonths(service)) > 0)
+    const completed = billable.filter((service) =>
+      isPaymentCompleted(service, calculatePackageAmountUsd(service, getSelectedMonths(service)))
+    ).length
+    return { area, completed, billable: billable.length, notApplicable: services.length - billable.length }
+  })
+  // Count each full service once even when it also has split-payment entries.
+  const expectedUsd = managedServicePackages.reduce((total, service) => {
+    if (/^(frontend-tier-|frontend-mini$|aws-s3-storage-h[12]$)/.test(service.id)) return total
+    return total + calculatePackageAmountUsd(service, getSelectedMonths(service))
+  }, 0)
+  const outcomes = payments?.totals
+  const grossUsd = outcomes ? grossUsdEquivalent(outcomes.grossMinor, fx?.rate) : null
+  const totalAttempts = outcomes ? outcomes.successful + outcomes.failed + outcomes.abandoned + outcomes.other : null
+  const fxSource = fx?.source === 'live' ? 'Primary rate' : fx?.source === 'backup' ? 'Backup rate' : 'Fallback rate'
+  const decided = outcomes ? outcomes.successful + outcomes.failed : 0
+  const maxMonthlyAttempts = Math.max(1, ...(payments?.months.map((month) =>
+    month.successful + month.failed + month.abandoned + month.other) ?? []))
+  const lastPaymentCheck = payments
+    ? new Intl.DateTimeFormat('en-NG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lagos' }).format(new Date(payments.checkedAt))
+    : null
 
   async function startCheckout(service: ManagedServicePackage, event?: { preventDefault: () => void }) {
     event?.preventDefault()
@@ -284,30 +391,78 @@ export default function SubscriptionCatalog() {
               {categories.map((category) => <option key={category} value={category}>{category}</option>)}
             </select>
           </label>
-          <p className="catalog-count">{visiblePackages.length} {visiblePackages.length === 1 ? 'service' : 'services'}</p>
+          <label className="catalog-filter">
+            <span>Payment status</span>
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+              <option value="all">All statuses</option>
+              <option>Completed</option>
+              <option>Test completed</option>
+              <option>No match</option>
+              <option>Not checked</option>
+              <option>No checkout</option>
+            </select>
+          </label>
+          <label className="catalog-filter catalog-amount-filter">
+            <span>Min due (USD)</span>
+            <input type="number" min="0" step="0.01" value={minAmount} onChange={(event) => setMinAmount(event.target.value)} aria-invalid={invalidRange} />
+          </label>
+          <label className="catalog-filter catalog-amount-filter">
+            <span>Max due (USD)</span>
+            <input type="number" min="0" step="0.01" value={maxAmount} onChange={(event) => setMaxAmount(event.target.value)} aria-invalid={invalidRange} />
+          </label>
+          <button type="button" className="share-row-btn catalog-reset" onClick={() => {
+            setSearch('')
+            setCategoryFilter('All')
+            setStatusFilter('all')
+            setMinAmount('')
+            setMaxAmount('')
+            setSort(null)
+          }}>Reset table view</button>
         </div>
+        <div className="catalog-payment-actions">
+          <button type="button" className="share-row-btn" onClick={refreshPayments} disabled={refreshingPayments}>
+            {refreshingPayments ? 'Checking payments…' : 'Refresh payments'}
+          </button>
+          <button type="button" className="share-row-btn" aria-haspopup="dialog" onClick={() => paymentStatsRef.current?.showModal()}>
+            Payment analytics
+          </button>
+          <span className="catalog-payment-message" role="status">
+            {paymentError && `${paymentError} `}
+            {lastPaymentCheck ? `Last checked ${lastPaymentCheck} WAT · ${payments?.mode === 'test' ? 'Test mode' : 'Live mode'}` : 'Payments have not been checked.'}
+          </span>
+        </div>
+        <p className="catalog-filter-summary" aria-live="polite">
+          {invalidRange ? 'Minimum amount must be at or below the maximum.' : (
+            <>Showing <strong>{visiblePackages.length} of {managedServicePackages.length}</strong> services
+              {' · '}Listed total <strong>{formatUsd(visibleTotal)}</strong>
+              {payments && <> {' · '}{payments.mode === 'test' ? 'Test completed' : 'Completed'} <strong>{visibleCompleted}</strong></>}
+            </>
+          )}
+        </p>
         <div className="package-table-wrap">
           <table className="package-table">
             <thead>
               <tr>
-                <th scope="col">Area</th>
-                <th scope="col">Service</th>
-                <th scope="col">Rate (USD)</th>
-                <th scope="col">Term</th>
-                <th scope="col">Amount due (USD)</th>
+                {sortableColumns.map(([key, label]) => (
+                  <th key={key} scope="col" aria-sort={sort?.key === key ? sort.direction : undefined}>
+                    <button type="button" className="catalog-sort-btn" onClick={() => setSort({
+                      key,
+                      direction: sort?.key === key && sort.direction === 'ascending' ? 'descending' : 'ascending',
+                    })}>
+                      {label} <span aria-hidden="true">{sort?.key === key ? (sort.direction === 'ascending' ? '↑' : '↓') : '↕'}</span>
+                    </button>
+                  </th>
+                ))}
                 <th scope="col">Share link</th>
               </tr>
             </thead>
             <tbody>
-              {visiblePackages.map((service) => {
-                const unit = getBillingUnit(service)
-                const unitUsd = getUnitUsd(service)
+              {visiblePackages.map(({ service, unit, units, amountUsd, completed, status, values }) => {
+                const unitUsd = values.rate
                 const adjustable = isMonthlyAdjustable(service)
-                const units = getSelectedMonths(service)
                 const minUnits = unit === 'day' ? MIN_BILLING_DAYS : unit === 'year' ? MIN_BILLING_YEARS : MIN_BILLING_MONTHS
                 const maxUnits = getMaxBillingUnits(service)
-                const amountUsd = calculatePackageAmountUsd(service, units)
-                const canShare = !service.inquiryOnly && service.billable !== false && amountUsd > 0
+                const canShare = amountUsd > 0
                 const openDetails = () => setSelectedPackage(service)
                 const shortUnitLabel = unit === 'day'
                   ? (units === 1 ? 'day' : 'days')
@@ -367,6 +522,11 @@ export default function SubscriptionCatalog() {
                       )}
                     </td>
                     <td className="amount-cell">{service.inquiryOnly ? 'Custom quote' : amountUsd === 0 ? 'Included' : formatUsd(amountUsd)}</td>
+                    <td>
+                      <span className={completed ? 'catalog-payment-status is-completed' : 'catalog-payment-status'}>
+                        {status}
+                      </span>
+                    </td>
                     <td onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                       {canShare ? (
                         <button
@@ -385,7 +545,7 @@ export default function SubscriptionCatalog() {
                   </tr>
                 )
               })}
-              {visiblePackages.length === 0 && <tr><td className="empty-table" colSpan={6}>No services match your search.</td></tr>}
+              {visiblePackages.length === 0 && <tr><td className="empty-table" colSpan={7}>No services match these filters.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -404,6 +564,80 @@ export default function SubscriptionCatalog() {
         <p>Render Services Payments · CAC RC 7445956 · Umuahia, Nigeria</p>
         <p>Questions about a package? <a href="mailto:support@render.com">Contact the management team</a></p>
       </footer>
+
+      <dialog ref={paymentStatsRef} className="checkout-dialog payment-stats-dialog" aria-labelledby="payment-stats-title">
+        <div className="details-dialog-heading">
+          <h2 id="payment-stats-title">Payment analytics</h2>
+          <form method="dialog"><button className="share-row-btn" type="submit" autoFocus>Close</button></form>
+        </div>
+        <p>
+          {payments ? `${payments.mode === 'test' ? 'Test' : 'Live'} Paystack results checked ${lastPaymentCheck} WAT. ` : 'Use Refresh payments to check Paystack. '}
+          Completion is based on a successful transaction with the same service ID and selected USD amount.
+        </p>
+        <dl className="payment-metrics">
+          <div><dt>{payments?.mode === 'test' ? 'Test Total Gross Amount collected' : 'Total Gross Amount collected'}</dt><dd>{outcomes ? formatGross(outcomes.grossMinor) : '—'}</dd></div>
+          <div><dt>Gross collected · Est. USD</dt><dd>{grossUsd === null ? '—' : formatUsd(grossUsd)}</dd></div>
+          <div><dt>USD to NGN exchange rate</dt><dd>{fx ? `$1 = ${formatNgn(fx.rate)}` : 'Unavailable'}{fx && <small className="payment-fx-source">{fxSource}</small>}</dd></div>
+          <div><dt>Expected catalog income</dt><dd>{formatUsd(expectedUsd)}</dd></div>
+          <div><dt>Avg. successful payment · Est. USD</dt><dd>{grossUsd !== null && outcomes?.successful ? formatUsd(grossUsd / outcomes.successful) : '—'}</dd></div>
+          <div><dt>Total transactions</dt><dd>{totalAttempts ?? '—'}</dd></div>
+          <div><dt>Successful transactions</dt><dd>{outcomes?.successful ?? '—'}</dd></div>
+          <div><dt>Failed transactions</dt><dd>{outcomes?.failed ?? '—'}</dd></div>
+          <div><dt>Abandoned transactions</dt><dd>{outcomes?.abandoned ?? '—'}</dd></div>
+          <div><dt>Other statuses</dt><dd>{outcomes?.other ?? '—'}</dd></div>
+          <div><dt>Pass rate</dt><dd>{outcomes && decided > 0 ? `${(100 * outcomes.successful / decided).toFixed(1)}%` : '—'}</dd></div>
+        </dl>
+        <p className="payment-analytics-note">
+          Gross collections cover successful Paystack transactions before fees and refund adjustments.
+          USD estimates use the exchange rate shown for NGN collections across all months. USD charges are included at face value.
+          A dash indicates the estimate is unavailable when rates are missing or other currencies are present.
+          Expected income uses selected catalog terms and counts full services once across split-payment entries.
+          Pass rate uses successful and failed transactions.
+        </p>
+        {payments && (
+          <section aria-labelledby="payment-trend-title">
+            <h3 id="payment-trend-title">Last 6 months</h3>
+            <p className="payment-analytics-note">Months are in WAT. Successes use the paid date when available. Other outcomes use the created date.</p>
+            <div className="package-table-wrap">
+              <table className="package-table payment-stats-table">
+                <thead><tr><th scope="col">Month</th><th scope="col">Activity</th><th scope="col">Passed</th><th scope="col">Failed</th><th scope="col">Abandoned</th><th scope="col">Other</th><th scope="col">Gross collected</th><th scope="col">Est. USD</th></tr></thead>
+                <tbody>
+                  {payments.months.map((month) => {
+                    const monthlyUsd = grossUsdEquivalent(month.grossMinor, fx?.rate)
+                    return (
+                      <tr key={month.month}>
+                        <th scope="row">{monthFormatter.format(new Date(`${month.month}-01T00:00:00Z`))}</th>
+                        <td>
+                          <div className="payment-trend-bar" aria-hidden="true">
+                            <span style={{ width: `${100 * month.successful / maxMonthlyAttempts}%` }} />
+                            <span style={{ width: `${100 * month.failed / maxMonthlyAttempts}%` }} />
+                            <span style={{ width: `${100 * (month.abandoned + month.other) / maxMonthlyAttempts}%` }} />
+                          </div>
+                        </td>
+                        <td>{month.successful}</td><td>{month.failed}</td><td>{month.abandoned}</td><td>{month.other}</td><td>{formatGross(month.grossMinor)}</td>
+                        <td>{monthlyUsd === null ? '—' : formatUsd(monthlyUsd)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+        <h3>Catalog completion by area</h3>
+        <div className="package-table-wrap">
+          <table className="package-table payment-stats-table">
+            <thead>
+              <tr><th scope="col">Area</th><th scope="col">Billable</th><th scope="col">Completed</th><th scope="col">{payments ? 'No match' : 'Not checked'}</th><th scope="col">No checkout</th></tr>
+            </thead>
+            <tbody>
+              {paymentStats.map(({ area, completed, billable, notApplicable }) => (
+                <tr key={area}><th scope="row">{area}</th><td>{billable}</td><td>{payments ? completed : '—'}</td><td>{billable - completed}</td><td>{notApplicable}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </dialog>
 
       {notice && (
         <dialog
