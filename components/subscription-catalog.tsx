@@ -281,7 +281,7 @@ export default function SubscriptionCatalog() {
   })
   // Count each full service once even when it also has split-payment entries.
   const expectedUsd = managedServicePackages.reduce((total, service) => {
-    if (/^(frontend-tier-|frontend-mini$|aws-s3-storage-h[12]$)/.test(service.id)) return total
+    if (service.installmentOf || /^(frontend-tier-|frontend-mini$|aws-s3-storage-h[12]$)/.test(service.id)) return total
     return total + calculatePackageAmountUsd(service, getSelectedMonths(service))
   }, 0)
   const outcomes = payments?.totals

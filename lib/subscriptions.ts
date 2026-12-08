@@ -9,6 +9,7 @@ export interface ManagedServicePackage {
   termMonths: number
   termLabel: string
   fixedTerm?: boolean
+  installmentOf?: string
   billingUnit?: BillingUnit
   monthlyUsd?: number | null
   dailyUsd?: number | null
@@ -109,6 +110,34 @@ export const managedServicePackages: readonly ManagedServicePackage[] = [
     category: 'Data and delivery',
     highlights: ['16 GB RAM · 4 CPU · pooled', 'Managed subscription administration'],
   },
+  ...[
+    { batch: 'A', labels: ['i1', 'i3', 'i5 Fast'] },
+    { batch: 'B', labels: ['i7 Pro', 'i9', 'i3 Mini'] },
+    { batch: 'C', labels: ['i1 Plus', 'i5', 'i7 Fast'] },
+    { batch: 'D', labels: ['i3 Plus', 'i5 Pro', 'i9 Fast'] },
+    { batch: 'E', labels: ['i1 Mini', 'i7', 'i9 Pro'] },
+    { batch: 'F', labels: ['i5 Mini', 'i7 Mini', 'i9 Mini'] },
+  ].flatMap(({ batch, labels }) => {
+    const amounts = batch === 'F' ? [195, 200, 205] : [235, 240, 245]
+    return labels.map((label, index): ManagedServicePackage => {
+      const code = `${batch}${index + 1}`
+      const name = `Render PostgreSQL Primary (16GB/4CPU, pooled) - ${label}`
+      return {
+        id: `pg-billing-${code.toLowerCase()}`,
+        name,
+        checkoutName: name,
+        description: `Billing allocation in batch ${batch} toward the $4,200 annual managed PostgreSQL subscription.`,
+        amountUsd: amounts[index],
+        termMonths: 0,
+        termLabel: `Billing batch ${batch}`,
+        installmentOf: 'postgresql',
+        checkoutBillingPeriod: `Annual billing allocation ${code} toward the 12-month PostgreSQL subscription`,
+        checkoutEmail: 'OCallistus@ccfng.org',
+        category: 'Data and delivery',
+        highlights: ['16 GB RAM · 4 CPU · pooled', 'Fixed allocation toward the annual subscription'],
+      }
+    })
+  }),
   {
     id: 'persistent-disk',
     name: 'Persistent Disk Storage',
